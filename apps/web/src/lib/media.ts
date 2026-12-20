@@ -15,6 +15,7 @@ import { ENUM_TO_MIME, openAny, resolveMime, type MediaField, type ThreadRecord 
 import { aesKeyForGate, hasUnlocked, parseGateJson } from './aol'
 import { fetchResumable } from './retrieve'
 import { fetchSealedBytes } from './sealed-fetch'
+import { resolveFblSealedBytes } from './fbl'
 import { mediaCacheKeyFor, osMediaCacheDelete, osMediaCacheGet, osMediaCachePut, osReportTransfer } from './os-media-cache'
 import { env } from './env'
 
@@ -94,7 +95,7 @@ export function canAutoOpen(m: MediaField): boolean {
 
 /** Whether the viewer can open this media right now without any wallet prompt. */
 export function canOpenNow(thread: ThreadRecord, m: MediaField): boolean {
-  if (m.fcid !== undefined) return env.ipfsGateway !== ''
+  if (m.fcid !== undefined && m.piece === undefined) return env.ipfsGateway !== ''
   if (!thread.payload?.gate) return false
   const g = parseGateJson(thread.payload.gate)
   return !!g && g.version === 3 && g.epoch !== undefined && hasUnlocked(g.gate, g.epoch)
@@ -243,7 +244,7 @@ export function openMedia(thread: ThreadRecord, m: MediaField): MediaTask {
   const promise = (async () => {
     const hit = opened.get(locator)
     if (hit) return hit
-    if (m.fcid !== undefined) {
+    if (m.fcid !== undefined && m.piece === undefined) {
       const clearKey = mediaCacheKeyFor({ fcid: m.fcid })
       let clearBytes = await osMediaCacheGet(clearKey)
       if (clearBytes) {
@@ -264,6 +265,12 @@ export function openMedia(thread: ThreadRecord, m: MediaField): MediaTask {
         sealed = fromOs
         sealedCache.set(locator, sealed)
       }
+    }
+    if (!sealed && m.piece && m.fcid) {
+      // FBL large file: manifest piece + root fcid. Null means legacy
+      // single-piece layout, so fall through to the plain sealed fetch.
+      sealed = (await resolveFblSealedBytes(m.piece, m.fcid, (p) => fetchSealed(thread, p, undefined, emit, ctl.signal, false, m.name))) ?? undefined
+      if (sealed) sealedCache.set(locator, sealed)
     }
     if (!sealed) {
       sealed = await fetchSealed(thread, m.piece!, m.size, emit, ctl.signal, false, m.name)
