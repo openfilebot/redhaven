@@ -11,8 +11,8 @@ describe('resolveFblSealedBytes', () => {
     it(`reassembles the ${name} file from its leaf pieces`, async () => {
       const v = FIXTURE[name]
       const pieces = new Map<string, Uint8Array>([
-        [v.manifestPieceCid, unhex(v.manifestCarHex)],
-        ...v.leaves.map((l: { piece: string; dataHex: string }) => [l.piece, unhex(l.dataHex)]),
+        [v.manifestPieceCid, unhex(v.manifestPieceHex)],
+        ...v.leaves.map((l: { piece: string; pieceBytesHex: string }) => [l.piece, unhex(l.pieceBytesHex)]),
       ])
       const out = await resolveFblSealedBytes(v.manifestPieceCid, v.rootCid, async (p) => {
         const b = pieces.get(p)
@@ -27,7 +27,7 @@ describe('resolveFblSealedBytes', () => {
     const out = await resolveFblSealedBytes(
       FIXTURE.noIndexManifestPieceCid,
       FIXTURE.noIndexRootCid,
-      async () => unhex(FIXTURE.noIndexManifestCarHex),
+      async () => unhex(FIXTURE.noIndexManifestPieceHex),
     )
     expect(out).toBeNull()
   })
