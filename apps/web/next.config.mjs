@@ -19,6 +19,8 @@ const havenAol = real(join(vendor, 'haven-aol'))
 const fairhaven = real(join(vendor, 'fairhaven'))
 const boardCoreEntry = join(fairhaven, 'packages', 'board-core', 'src', 'index.ts')
 const havenAolEntry = join(havenAol, 'packages', 'typescript', 'src', 'index.ts')
+const havenAolStreamEntry = join(havenAol, 'packages', 'typescript', 'src', 'stream.ts')
+const havenAolStreamPlayerEntry = join(havenAol, 'packages', 'typescript', 'src', 'stream-player.ts')
 
 for (const [name, p, hint] of [
   ['@fairhaven/board-core', boardCoreEntry, 'ln -s ../fairhaven-main vendor/fairhaven  (or set FAIRHAVEN_REPO_URL and run pnpm vendor)'],
@@ -75,6 +77,8 @@ const nextConfig = {
     }
     config.resolve.alias = {
       ...config.resolve.alias,
+      'haven-aol/stream': havenAolStreamEntry,
+      'haven-aol/stream-player': havenAolStreamPlayerEntry,
       'haven-aol': havenAolEntry,
       '@fairhaven/board-core': boardCoreEntry,
       '@': join(__dirname, 'src'),

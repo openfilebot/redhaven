@@ -1,9 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { ENUM_TO_MIME, type MediaField, type ThreadRecord } from '@fairhaven/board-core'
-import { anyInFlight, canAutoOpen, canOpenNow, foreignHref, getOpened, locatorOf, mediaKind, mediaKindForLabel, openMedia, phaseLabel, type MediaPhase, type OpenedMedia } from '@/lib/media'
+import { anyInFlight, canAutoOpen, canOpenNow, foreignHref, getOpened, locatorOf, mediaKind, mediaKindForLabel, openMedia, openSealedMedia, phaseLabel, type MediaPhase, type OpenedMedia } from '@/lib/media'
+import { createStreamingPlayback, type MediaElementLike, type StreamingPlayback } from 'haven-aol/stream-player'
 import { formatBytes } from '@/lib/post'
 import { parseGateJson, restoreFromOsBridge, restoreVetKey } from '@/lib/aol'
 import { useSession } from '@/store/session'
@@ -22,6 +23,13 @@ export function MediaView({ thread, media }: { thread: ThreadRecord; media: Medi
   const bumpUnlock = useSession((s) => s.bumpUnlock)
   const { address } = useAccount()
   const locator = locatorOf(media)
+  const playbackRef = useRef<StreamingPlayback | null>(null)
+  const streamCtlRef = useRef<AbortController | null>(null)
+  const mediaElRef = useRef<MediaElementLike | null>(null)
+  const [streamUrl, setStreamUrl] = useState<string | null>(null)
+  const stopStream = useCallback(() => { playbackRef.current?.stop(); playbackRef.current = null; streamCtlRef.current?.abort(); streamCtlRef.current = null; setStreamUrl(null) }, [])
+  const bindMedia = useCallback((el: HTMLVideoElement | HTMLAudioElement | null) => { mediaElRef.current = el; if (el) playbackRef.current?.bindMedia(el as unknown as MediaElementLike) }, [])
+  useEffect(() => () => { playbackRef.current?.stop(); streamCtlRef.current?.abort() }, [locator])
   const [st, setSt] = useState<State>(() => {
     const hit = getOpened(locator)
     return hit ? { s: 'open', media: hit } : { s: 'idle' }
@@ -34,6 +42,26 @@ export function MediaView({ thread, media }: { thread: ThreadRecord; media: Medi
 
   const start = () => {
     if (st.s === 'busy' || st.s === 'open') return
+    if (sealed && (kind === 'video' || kind === 'audio')) {
+      const ctl = new AbortController()
+      streamCtlRef.current = ctl
+      setSt({ s: 'busy', phase: { s: 'fetching', received: 0, total: media.size }, cancel: () => { playbackRef.current?.stop(); ctl.abort(); setStreamUrl(null); setSt({ s: 'idle' }) } })
+      void (async () => {
+        const { sealed: sealedObj, mime: sealedMime } = await openSealedMedia(thread, media, ctl.signal, (phase) => setSt({ s: 'busy', phase, cancel: () => { playbackRef.current?.stop(); ctl.abort(); setStreamUrl(null); setSt({ s: 'idle' }) } }))
+        const mimeType = sealedMime !== 'application/octet-stream' ? sealedMime : kind === 'video' ? 'video/mp4' : 'audio/mp4'
+        const playback = createStreamingPlayback(sealedObj, {
+          mimeType, signal: ctl.signal,
+          onUrl: (u) => setStreamUrl(u),
+          onProgress: (bytes, total) => setSt({ s: 'busy', phase: { s: 'opening', chunk: bytes, chunks: total }, cancel: () => { playbackRef.current?.stop(); ctl.abort(); setStreamUrl(null); setSt({ s: 'idle' }) } }),
+          onError: () => undefined,
+        })
+        playbackRef.current = playback
+        if (mediaElRef.current) playback.bindMedia(mediaElRef.current)
+        if (playback.url) setStreamUrl(playback.url)
+        await playback.done
+      })().catch((e: unknown) => { if (!(e instanceof DOMException && e.name === 'AbortError')) setSt({ s: 'failed', reason: 'Download failed — try again' }) })
+      return
+    }
     const task = openMedia(thread, media)
     const unsub = task.subscribe((phase) => setSt({ s: 'busy', phase, cancel: task.cancel }))
     task.promise
@@ -57,6 +85,11 @@ export function MediaView({ thread, media }: { thread: ThreadRecord; media: Medi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locator, version, address])
 
+  if (streamUrl && (kind === 'video' || kind === 'audio')) {
+    return kind === 'video'
+      ? <video ref={bindMedia} className="media-video" src={streamUrl} controls preload="metadata" />
+      : <audio ref={bindMedia} src={streamUrl} controls preload="metadata" />
+  }
   if (st.s === 'open') {
     const openedKind = !ENUM_TO_MIME[media.mime] && st.media.mime !== 'application/octet-stream' ? mediaKindForLabel(st.media.mime) : kind
     return <Opened media={st.media} kind={openedKind} {...(media.name !== undefined ? { name: media.name } : {})} size={media.size} />

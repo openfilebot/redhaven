@@ -34,7 +34,8 @@
     "trystero": "0.27.0",
     "viem": "2.58.6",
     "wagmi": "3.7.11",
-    "zustand": "5.1.0"
+    "zustand": "5.1.0",
+    "haven-aol": "file:../../vendor/haven-aol/packages/typescript"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

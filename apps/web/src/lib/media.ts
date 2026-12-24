@@ -11,11 +11,11 @@
  * a click attaches to the task already in flight.
  */
 
-import { ENUM_TO_MIME, openAny, resolveMime, type MediaField, type ThreadRecord } from '@fairhaven/board-core'
+import { ENUM_TO_MIME, resolveMime, type MediaField, type ThreadRecord } from '@fairhaven/board-core'
+import { bytesSource, concatenateChunks, fblStoredSource, openSealed, singleBlockCarSource, type RandomAccessSource, type SealedObject } from 'haven-aol/stream'
 import { aesKeyForGate, hasUnlocked, parseGateJson } from './aol'
 import { fetchResumable } from './retrieve'
 import { fetchSealedBytes } from './sealed-fetch'
-import { resolveFblSealedBytes } from './fbl'
 import { mediaCacheKeyFor, osMediaCacheDelete, osMediaCacheGet, osMediaCachePut, osReportTransfer } from './os-media-cache'
 import { env } from './env'
 
@@ -227,6 +227,54 @@ async function fetchSealed(thread: ThreadRecord, piece: string, declared: number
   }
 }
 
+
+/** Stored-bytes source for a sealed piece: FBL manifest+leaves when the
+ *  record carries an FBL root candidate, else the single piece (CAR-unwrapped
+ *  by the shared stream module). Transport stays fetchSealedBytes (owner-aware
+ *  Synapse resolution); all decrypt/FBL assembly is haven-aol/stream. */
+async function sealedSource(thread: ThreadRecord, m: MediaField, onPhase: (p: MediaPhase) => void, signal: AbortSignal): Promise<RandomAccessSource> {
+  const fetchPiece = (pc: string) => fetchSealed(thread, pc, undefined, onPhase, signal, false, m.name)
+  if (m.piece && m.fcid) {
+    const sdk = await import('haven-aol')
+    if (sdk.isFblRootCandidate(m.fcid)) {
+      const manifestBytes = await fetchPiece(m.piece)
+      const fbl = await fblStoredSource({ rootCid: m.fcid, manifestBytes, fetchPiece })
+      if (fbl) return fbl
+      return singleBlockCarSource(bytesSource(manifestBytes))
+    }
+  }
+  const locator = locatorOf(m)
+  let sealed = getSealedCached(locator)
+  if (!sealed) {
+    sealed = await osMediaCacheGet(mediaCacheKeyFor({ piece: m.piece! }))
+    if (sealed) sealedCache.set(locator, sealed)
+  }
+  if (!sealed) {
+    sealed = await fetchSealed(thread, m.piece!, m.size, onPhase, signal, false, m.name)
+    sealedCache.set(locator, sealed)
+    void osMediaCachePut(mediaCacheKeyFor({ piece: m.piece! }), sealed, { mimeType: ENUM_TO_MIME[m.mime] ?? 'application/octet-stream', encrypted: true })
+  } else {
+    onPhase({ s: 'fetching', received: sealed.length, total: sealed.length })
+  }
+  return singleBlockCarSource(bytesSource(sealed))
+}
+
+/** Open sealed media through haven-aol/stream. KEK passed by value only. */
+export async function openSealedMedia(thread: ThreadRecord, m: MediaField, signal: AbortSignal, onPhase: (p: MediaPhase) => void): Promise<{ sealed: SealedObject; mime: string }> {
+  if (!thread.payload?.gate || !m.piece) throw new Error('sealed media without a gate')
+  const source = await sealedSource(thread, m, onPhase, signal)
+  const aesKey = await aesKeyForGate(thread.payload.gate)
+  const sealed = await openSealed(source, { kek: aesKey }, signal)
+  return { sealed, mime: ENUM_TO_MIME[m.mime] ?? 'application/octet-stream' }
+}
+
+/** Collect a sealed object to plaintext (non-streaming kinds / thumbnails). */
+export async function collectSealed(sealed: SealedObject, signal: AbortSignal, onProgress?: (chunk: number, chunks: number) => void): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  for await (const chunk of sealed.chunks({ signal, onProgress })) chunks.push(chunk)
+  return concatenateChunks(chunks)
+}
+
 /** Start (or attach to) opening one submission's media. */
 export function openMedia(thread: ThreadRecord, m: MediaField): MediaTask {
   const locator = locatorOf(m)
@@ -256,46 +304,21 @@ export function openMedia(thread: ThreadRecord, m: MediaField): MediaTask {
       // Clear bytes are plaintext: sniff fallback applies when enum unknown.
       return remember(locator, clearBytes, resolveMime(m.mime, clearBytes) ?? mime)
     }
-    if (!thread.payload?.gate) throw new Error('sealed media without a gate')
-    const pieceKey = mediaCacheKeyFor({ piece: m.piece! })
-    let sealed = getSealedCached(locator)
-    if (!sealed) {
-      const fromOs = await osMediaCacheGet(pieceKey)
-      if (fromOs) {
-        sealed = fromOs
-        sealedCache.set(locator, sealed)
-      }
-    }
-    if (!sealed && m.piece && m.fcid) {
-      // FBL large file: manifest piece + root fcid. Null means legacy
-      // single-piece layout, so fall through to the plain sealed fetch.
-      sealed = (await resolveFblSealedBytes(m.piece, m.fcid, (p) => fetchSealed(thread, p, undefined, emit, ctl.signal, false, m.name))) ?? undefined
-      if (sealed) sealedCache.set(locator, sealed)
-    }
-    if (!sealed) {
-      sealed = await fetchSealed(thread, m.piece!, m.size, emit, ctl.signal, false, m.name)
-      sealedCache.set(locator, sealed)
-      void osMediaCachePut(pieceKey, sealed, { mimeType: mime, encrypted: true })
-    } else {
-      emit({ s: 'fetching', received: sealed.length, total: sealed.length })
-    }
     emit({ s: 'opening', chunk: 0, chunks: 0 })
-    const aesKey = await aesKeyForGate(thread.payload.gate)
-    const tryOpen = (bytes: Uint8Array) => openAny(bytes, aesKey, (p) => emit({ s: 'opening', chunk: p.chunk, chunks: p.chunks }), ctl.signal)
     let plain: Uint8Array
+    let mimeOut = mime
     try {
-      plain = await tryOpen(sealed)
+      const openedS = await openSealedMedia(thread, m, ctl.signal, emit)
+      mimeOut = openedS.mime
+      plain = await collectSealed(openedS.sealed, ctl.signal, (chunk, chunks) => emit({ s: 'opening', chunk: chunk + 1, chunks }))
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') throw e
-      // Drop cached sealed bytes so the next manual retry re-fetches cleanly,
-      // and surface the actual decryption error instead of masking it behind
-      // a throwaway-account StorageManager fallback.
       sealedCache.delete(locator)
-      void osMediaCacheDelete(pieceKey)
+      if (m.piece) void osMediaCacheDelete(mediaCacheKeyFor({ piece: m.piece }))
       throw new Error(`opening failed: ${describeError(e)}`)
     }
     // Sniff decrypted plaintext only; known record mime always wins.
-    return remember(locator, plain, resolveMime(m.mime, plain) ?? mime)
+    return remember(locator, plain, resolveMime(m.mime, plain) ?? mimeOut)
   })().finally(() => tasks.delete(locator))
   const task: MediaTask = {
     phase,

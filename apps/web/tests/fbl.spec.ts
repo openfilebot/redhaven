@@ -1,44 +1,40 @@
 import { describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
-import { resolveFblSealedBytes } from '../src/lib/fbl'
+import { fblStoredSource } from 'haven-aol/stream'
 
 const require = createRequire(import.meta.url)
 const FIXTURE = require('../../../vendor/haven-aol/tests/fixtures/fbl-manifest.json')
 const unhex = (s: string) => new Uint8Array(Buffer.from(s, 'hex'))
 
-describe('resolveFblSealedBytes', () => {
+async function collect(source: { size: number; openRange(o: number, l: number): Promise<ReadableStream<Uint8Array>> }): Promise<Uint8Array> {
+  const stream = await source.openRange(0, source.size)
+  const reader = stream.getReader(); const parts: Uint8Array[] = []
+  for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value) }
+  const out = new Uint8Array(source.size); let off = 0
+  for (const c of parts) { out.set(c, off); off += c.length }
+  return out
+}
+
+describe('fblStoredSource (shared haven-aol/stream)', () => {
   for (const name of ['flat', 'nested'] as const) {
     it(`reassembles the ${name} file from its leaf pieces`, async () => {
       const v = FIXTURE[name]
       const pieces = new Map<string, Uint8Array>([
-        [v.manifestPieceCid, unhex(v.manifestPieceHex)],
         ...v.leaves.map((l: { piece: string; pieceBytesHex: string }) => [l.piece, unhex(l.pieceBytesHex)]),
       ])
-      const out = await resolveFblSealedBytes(v.manifestPieceCid, v.rootCid, async (p) => {
-        const b = pieces.get(p)
-        if (!b) throw new Error(`missing piece ${p}`)
-        return b
+      const source = await fblStoredSource({
+        rootCid: v.rootCid, manifestBytes: unhex(v.manifestPieceHex),
+        fetchPiece: async (pc) => { const b = pieces.get(pc); if (!b) throw new Error(`missing piece ${pc}`); return b },
       })
-      expect(out).toEqual(unhex(v.fileHex))
+      expect(source).not.toBeNull()
+      expect(await collect(source!)).toEqual(unhex(v.fileHex))
     })
   }
-
-  it('returns null for a manifest without an index (legacy)', async () => {
-    const out = await resolveFblSealedBytes(
-      FIXTURE.noIndexManifestPieceCid,
-      FIXTURE.noIndexRootCid,
-      async () => unhex(FIXTURE.noIndexManifestPieceHex),
-    )
-    expect(out).toBeNull()
-  })
-
-  it('returns null when the fcid is not an FBL root candidate', async () => {
-    let fetched = false
-    const out = await resolveFblSealedBytes('baga-x', 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi', async () => {
-      fetched = true
-      return new Uint8Array()
+  it('returns null for a manifest without an index (single-piece)', async () => {
+    const source = await fblStoredSource({
+      rootCid: FIXTURE.noIndexRootCid, manifestBytes: unhex(FIXTURE.noIndexManifestPieceHex),
+      fetchPiece: async () => { throw new Error('should not fetch') },
     })
-    expect(out).toBeNull()
-    expect(fetched).toBe(false)
+    expect(source).toBeNull()
   })
 })

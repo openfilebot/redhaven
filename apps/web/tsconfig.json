@@ -20,6 +20,8 @@
     "paths": {
       "@/*": ["./src/*"],
       "haven-aol": ["../../vendor/haven-aol/packages/typescript/dist/index.d.ts"],
+      "haven-aol/stream": ["../../vendor/haven-aol/packages/typescript/src/stream.ts"],
+      "haven-aol/stream-player": ["../../vendor/haven-aol/packages/typescript/src/stream-player.ts"],
       "@fairhaven/board-core": ["../../vendor/fairhaven/packages/board-core/src/index.ts"],
       "@redhaven/vote-core": ["../../packages/vote-core/src/index.ts"],
       "@redhaven/vote-core/canister": ["../../packages/vote-core/src/canister.ts"]

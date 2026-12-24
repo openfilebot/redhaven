@@ -7,7 +7,8 @@
  * SDK so all Haven clients sign the identical message.
  */
 
-import { CHAIN_VARIANTS, decodeTextPlain, deriveFeeKid, encodeTextPlain, freshAesKey, fromBase64, gateCidForText, openAny, sealFee, sha256Hex, toBase64, type BoardGate, type BoardPayload, type ChainVariant } from '@fairhaven/board-core'
+import { CHAIN_VARIANTS, decodeTextPlain, deriveFeeKid, encodeTextPlain, freshAesKey, fromBase64, gateCidForText, sealFee, sha256Hex, toBase64, type BoardGate, type BoardPayload, type ChainVariant } from '@fairhaven/board-core'
+import { concatenateChunks, openSealed } from 'haven-aol/stream'
 import { env } from './env'
 import { voteDb } from './votes/db'
 import { unwrapSecret, wrapSecret } from './votes/keystore'
@@ -376,7 +377,10 @@ export async function openSealedText(payload: BoardPayload): Promise<string> {
   if (!('sealed' in payload.text)) throw new Error('text is not locked')
   if (!payload.gate) throw new Error('locked text without a folder')
   const aesKey = await aesKeyForGate(payload.gate)
-  return decodeTextPlain(await openAny(fromBase64(payload.text.sealed), aesKey))
+  const sealed = await openSealed(fromBase64(payload.text.sealed), { kek: aesKey })
+  const chunks: Uint8Array[] = []
+  for await (const chunk of sealed.chunks()) chunks.push(chunk)
+  return decodeTextPlain(concatenateChunks(chunks))
 }
 
 // ── Sealing (writes) ───────────────────────────────────────────────────────
